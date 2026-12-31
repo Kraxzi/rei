@@ -32,7 +32,12 @@ export async function runScan(env: Env, deps: Deps, sourceId: string): Promise<v
   if (!allowedToCrawl(s)) return;
   const runId = ulid();
   const started = nowIso();
-  await env.DB.prepare("INSERT INTO scan_runs (id, source_id, started_at, status) VALUES (?1, ?2, ?3, 'running')").bind(runId, s.id, started).run();
+  // mark the attempt first: a scan killed by the platform (CPU/time limit) must not be re-picked every hour ahead of others
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO scan_runs (id, source_id, started_at, status) VALUES (?1, ?2, ?3, 'running')").bind(runId, s.id, started),
+    env.DB.prepare(`INSERT INTO source_crawl_state (source_id, last_scan_at) VALUES (?1, ?2)
+                    ON CONFLICT(source_id) DO UPDATE SET last_scan_at = ?2`).bind(s.id, started),
+  ]);
 
   try {
     const robotsRes = await politeGet(deps.fetch, `${s.base_url}/robots.txt`, 200_000, 'text/plain');

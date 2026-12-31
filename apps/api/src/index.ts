@@ -62,17 +62,20 @@ export default {
       `SELECT s.id FROM sources s LEFT JOIN source_crawl_state c ON c.source_id = s.id
        WHERE s.is_active = 1 AND s.access_status IN ('official_api','partner_feed','authorized_account','approved_public')
          AND (c.last_scan_at IS NULL OR c.last_scan_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || s.scan_interval_min || ' minutes'))
-       ORDER BY c.last_scan_at LIMIT 10`,
+       ORDER BY c.last_scan_at LIMIT 15`,
     ).all<{ id: string }>();
     // 3) opportunities agent: periodic re-analysis of offers (market moves even when the listing doesn't)
     const { results: stale } = await env.DB.prepare(
       `SELECT p.id FROM properties p WHERE p.merged_into IS NULL AND p.is_test = 0
          AND EXISTS (SELECT 1 FROM listings l WHERE l.property_id = p.id AND l.status != 'removed' AND l.deal_type = 'sale')
          AND (p.analyzed_at IS NULL OR p.analyzed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days'))
-       ORDER BY p.analyzed_at LIMIT 30`,
+       ORDER BY p.analyzed_at LIMIT 10`,
     ).all<{ id: string }>();
-    // 4) sources added without a discovery run (national portals) still need their audit
-    const { results: unaudited } = await env.DB.prepare("SELECT id FROM sources WHERE verdict = 'pending' AND audited_at IS NULL AND region_id IS NULL LIMIT 5").all<{ id: string }>();
+    // 4) audits still missing: national portals (no discovery run) and audits dropped by the daily queue budget
+    const { results: unaudited } = await env.DB.prepare(
+      `SELECT id FROM sources WHERE verdict = 'pending' AND audited_at IS NULL
+         AND (region_id IS NULL OR created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')) LIMIT 10`,
+    ).all<{ id: string }>();
     // 5) context data: POIs for new ~1 km cells (Overpass, slow → queued, few per hour), national price index monthly
     const { cellsNeedingLocation } = await import('./ingest/analyze.js');
     const { countriesNeedingHpi } = await import('./ingest/market.js');

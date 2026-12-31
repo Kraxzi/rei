@@ -39,6 +39,7 @@ jobs:
           q "Listings / properties" "SELECT (SELECT COUNT(*) FROM listings) listings, (SELECT COUNT(*) FROM listings WHERE is_test=0) real_listings, (SELECT COUNT(*) FROM properties) properties, (SELECT COUNT(*) FROM properties WHERE score IS NOT NULL) scored, (SELECT COUNT(*) FROM ignored_urls) ignored, (SELECT COUNT(*) FROM notifications) notifications"
           q "Ignored URLs sample" "SELECT reason, COUNT(*) n, MIN(url) example FROM ignored_urls GROUP BY reason"
           q "Job runs (last 30)" "SELECT substr(job_key,1,60) k, processed_at FROM job_runs ORDER BY processed_at DESC LIMIT 30"
+          q "Queue budget" "SELECT * FROM queue_budget ORDER BY day DESC LIMIT 7"
           q "App settings" "SELECT key, substr(value,1,200) v, updated_at FROM app_settings"
           q "Approvals by day" "SELECT substr(approved_at,1,13) hour, region_id, COUNT(*) n FROM sources WHERE decision='approved' GROUP BY 1,2 ORDER BY 1"
           q "Cron due query now" "SELECT s.name, s.scan_interval_min, c.last_scan_at FROM sources s LEFT JOIN source_crawl_state c ON c.source_id = s.id WHERE s.is_active = 1 AND s.access_status IN ('official_api','partner_feed','authorized_account','approved_public') AND (c.last_scan_at IS NULL OR c.last_scan_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || s.scan_interval_min || ' minutes')) ORDER BY c.last_scan_at LIMIT 10"

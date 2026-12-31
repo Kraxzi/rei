@@ -1,5 +1,11 @@
 name: DB report (read-only)
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      sql:
+        description: 'Extra read-only query (SELECT only)'
+        required: false
+        default: ''
 jobs:
   report:
     runs-on: ubuntu-latest
@@ -34,3 +40,12 @@ jobs:
           q "Ignored URLs sample" "SELECT reason, COUNT(*) n, MIN(url) example FROM ignored_urls GROUP BY reason"
           q "Job runs (last 30)" "SELECT substr(job_key,1,60) k, processed_at FROM job_runs ORDER BY processed_at DESC LIMIT 30"
           q "App settings" "SELECT key, substr(value,1,200) v, updated_at FROM app_settings"
+          q "Approvals by day" "SELECT substr(approved_at,1,13) hour, region_id, COUNT(*) n FROM sources WHERE decision='approved' GROUP BY 1,2 ORDER BY 1"
+          q "Cron due query now" "SELECT s.name, s.scan_interval_min, c.last_scan_at FROM sources s LEFT JOIN source_crawl_state c ON c.source_id = s.id WHERE s.is_active = 1 AND s.access_status IN ('official_api','partner_feed','authorized_account','approved_public') AND (c.last_scan_at IS NULL OR c.last_scan_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || s.scan_interval_min || ' minutes')) ORDER BY c.last_scan_at LIMIT 10"
+      - name: Extra query
+        if: ${{ inputs.sql != '' }}
+        env: { SQL: '${{ inputs.sql }}' }
+        run: |
+          echo "$SQL" | grep -qiE '^\s*(select|with)\b' || { echo "only SELECT"; exit 1; }
+          echo "$SQL" | grep -qiE '\b(insert|update|delete|drop|alter|create|replace|attach|pragma)\b' && { echo "only SELECT"; exit 1; }
+          npx wrangler d1 execute rei --remote --json --command "$SQL" | head -c 20000

@@ -41,6 +41,8 @@ export async function notifyForProperty(env: Env, propertyId: string, events: Ar
       prof,
     );
     if (!m.match) continue;
+    const hidden = await env.DB.prepare('SELECT 1 AS x FROM hidden_properties WHERE user_id = ?1 AND property_id = ?2').bind(row.user_id as string, p.id).first('x');
+    if (hidden) continue;
     const notify = parseJson<{ minScore?: number; minNetYield?: number; priceDropPct?: number }>(row.notify as string, {});
 
     const send = async (kind: string, key: string, title: string) => {

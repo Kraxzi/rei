@@ -186,3 +186,48 @@ profiles.delete('/:id', async (c) => {
   await audit(c.env.DB, { userId: user.id, action: 'delete', entity: 'search_profile', entityId: id }, ulid());
   return c.body(null, 204);
 });
+
+/** Rescan now: sources of the user's active searches are made due, offers re-analysed. Once per hour. */
+export const RESCAN_COOLDOWN_MIN = 60;
+export const RESCAN_NOW = 15;
+profiles.post('/rescan', async (c) => {
+  const user = c.get('user');
+  const key = `rescan:${user.id}`;
+  const last = await c.env.DB.prepare('SELECT value FROM app_settings WHERE key = ?1').bind(key).first<string>('value');
+  if (last && Date.now() - Date.parse(last) < RESCAN_COOLDOWN_MIN * 60_000) {
+    const mins = Math.ceil((Date.parse(last) + RESCAN_COOLDOWN_MIN * 60_000 - Date.now()) / 60_000);
+    return c.json({ status: 'cooldown', message: `Поиск уже перезапущен недавно. Следующий раз — через ${mins} мин.` }, 429);
+  }
+  const { results: profs } = await c.env.DB.prepare('SELECT regions FROM search_profiles WHERE user_id = ?1 AND is_active = 1').bind(user.id).all<{ regions: string }>();
+  const regions = [...new Set(profs.flatMap((p) => { const r = parseJson<string[]>(p.regions, []); return [...r, ...discoveryRegions(r)]; }))];
+  if (!profs.length) return c.json({ status: 'no_profiles', message: 'Нет активных поисков.' }, 400);
+  const ph = regions.map((_, i) => `?${i + 1}`).join(',') || "''";
+  const { results: srcs } = await c.env.DB.prepare(
+    `SELECT s.id FROM sources s LEFT JOIN regions r ON r.id = s.region_id LEFT JOIN source_crawl_state cs ON cs.source_id = s.id
+     WHERE s.is_active = 1 AND s.access_status IN ('official_api','partner_feed','authorized_account','approved_public')
+       AND (s.region_id IS NULL OR s.region_id IN (${ph}) OR r.parent_id IN (${ph}))
+     ORDER BY cs.last_scan_at`,
+  ).bind(...regions).all<{ id: string }>();
+  const ts = nowIso();
+  const ids = srcs.map((s) => s.id);
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
+    // due for the hourly agent; the first batch is queued right away
+    await c.env.DB.prepare(`UPDATE source_crawl_state SET last_scan_at = NULL WHERE source_id IN (${chunk.map((_, k) => `?${k + 1}`).join(',')})`).bind(...chunk).run();
+  }
+  if (ids.length) {
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE properties SET analyzed_at = NULL WHERE merged_into IS NULL AND is_test = 0'),
+      c.env.DB.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?2").bind(key, ts),
+    ]);
+  }
+  await depsFor(c.env).enqueue(ids.slice(0, RESCAN_NOW).map((sourceId, i) => ({ type: 'scan' as const, sourceId, delaySeconds: i * 20 })));
+  await audit(c.env.DB, { userId: user.id, action: 'search_rescan', entity: 'search_profile', details: { sources: ids.length } }, ulid());
+  const hours = Math.max(1, Math.ceil((ids.length - RESCAN_NOW) / 15));
+  return c.json({
+    status: 'started', sources: ids.length,
+    message: ids.length
+      ? `Перезапущено: ${ids.length} сайтов. Первые ${Math.min(ids.length, RESCAN_NOW)} проверяются сейчас, остальные — в течение ~${hours} ч. Оценки пересчитаются.`
+      : 'Подключённых сайтов для ваших поисков пока нет — одобрите агентства в «Источниках».',
+  });
+});

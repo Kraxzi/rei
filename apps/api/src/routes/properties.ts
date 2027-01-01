@@ -35,6 +35,7 @@ const FEED_SQL = `
   LEFT JOIN sources s ON s.id = l.source_id
   LEFT JOIN regions r ON r.id = p.region_id LEFT JOIN cities c ON c.id = p.city_id
   WHERE p.merged_into IS NULL`;
+const NOT_HIDDEN = ' AND NOT EXISTS (SELECT 1 FROM hidden_properties h WHERE h.property_id = p.id AND h.user_id = ?1)';
 
 const card = (r: FeedRow) => ({
   id: r.id, typeCode: r.type_code, typeName: TYPES.find((t) => t.code === r.type_code)?.name.ru ?? r.type_code, city: r.city,
@@ -59,7 +60,7 @@ properties.get('/feed', async (c) => {
   const { results: profs } = await c.env.DB.prepare(`SELECT * FROM search_profiles WHERE user_id = ?1 AND is_active = 1 ${profileId ? 'AND id = ?2' : ''}`)
     .bind(...(profileId ? [user.id, profileId] : [user.id]))
     .all<Record<string, unknown>>();
-  const { results } = await c.env.DB.prepare(`${FEED_SQL} AND p.is_test = ?2 AND l.deal_type IS NOT 'rent' ORDER BY l.first_seen_at DESC LIMIT 1000`)
+  const { results } = await c.env.DB.prepare(`${FEED_SQL}${NOT_HIDDEN} AND p.is_test = ?2 AND l.deal_type IS NOT 'rent' ORDER BY l.first_seen_at DESC LIMIT 1000`)
     .bind(user.id, includeTest ? 1 : 0)
     .all<FeedRow>();
   const matched = results
@@ -75,6 +76,29 @@ properties.get('/feed', async (c) => {
   return c.json({ items: matched.slice(0, 200), total: matched.length, profiles: profs.length });
 });
 
+// ---------- removed from the feed (per user, reversible) ----------
+const HIDE_REASONS = ['not_suitable', 'sold', 'duplicate', 'bad_data'] as const;
+properties.get('/hidden', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `${FEED_SQL.replace('WHERE p.merged_into IS NULL', 'JOIN hidden_properties h ON h.property_id = p.id AND h.user_id = ?1 WHERE p.merged_into IS NULL')} ORDER BY h.created_at DESC LIMIT 300`,
+  ).bind(c.get('user').id).all<FeedRow>();
+  return c.json(results.map(card));
+});
+properties.post('/:id/hide', async (c) => {
+  const body = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }));
+  const reason = HIDE_REASONS.includes(body.reason as (typeof HIDE_REASONS)[number]) ? body.reason! : 'not_suitable';
+  const id = c.req.param('id');
+  const exists = await c.env.DB.prepare('SELECT 1 AS x FROM properties WHERE id = ?1').bind(id).first('x');
+  if (!exists) throw new HTTPException(404, { message: 'not found' });
+  await c.env.DB.prepare('INSERT INTO hidden_properties (user_id, property_id, reason, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, property_id) DO UPDATE SET reason = ?3')
+    .bind(c.get('user').id, id, reason, nowIso()).run();
+  return c.json({ hidden: true });
+});
+properties.delete('/:id/hide', async (c) => {
+  await c.env.DB.prepare('DELETE FROM hidden_properties WHERE user_id = ?1 AND property_id = ?2').bind(c.get('user').id, c.req.param('id')).run();
+  return c.json({ hidden: false });
+});
+
 properties.get('/favorites', async (c) => {
   const { results } = await c.env.DB.prepare(`${FEED_SQL} AND EXISTS(SELECT 1 FROM favorites f WHERE f.property_id = p.id AND f.user_id = ?1) ORDER BY p.score DESC`)
     .bind(c.get('user').id)
@@ -84,7 +108,7 @@ properties.get('/favorites', async (c) => {
 
 /** Map: all analysed offers with coordinates (optionally only matches is done client-side via feed). */
 properties.get('/map', async (c) => {
-  const { results } = await c.env.DB.prepare(`${FEED_SQL} AND p.lat IS NOT NULL AND p.is_test = 0 AND l.deal_type IS NOT 'rent' LIMIT 2000`).bind(c.get('user').id).all<FeedRow>();
+  const { results } = await c.env.DB.prepare(`${FEED_SQL}${NOT_HIDDEN} AND p.lat IS NOT NULL AND p.is_test = 0 AND l.deal_type IS NOT 'rent' LIMIT 2000`).bind(c.get('user').id).all<FeedRow>();
   return c.json(results.map(card));
 });
 

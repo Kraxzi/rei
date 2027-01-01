@@ -215,3 +215,46 @@ describe('share target', () => {
     expect(q.messages).toContainEqual({ type: 'listing', sourceId: 's1', url: 'https://agenziamare.it/immobili/vendita-trilocale-555' });
   });
 });
+
+describe('removing offers from the feed and rescanning', () => {
+  const items = [1, 2, 3].map((i) => ({ url: `https://example.test/box-x-${i}`, priceEuro: 20_000 + i * 2_000, typeCode: 'garage', city: 'Imperia', lat: 43.889, lng: 8.039 }));
+
+  it('hidden offers leave feed and map, show in the hidden list, can be restored', async () => {
+    await call('/api/properties/import', { method: 'POST', body: { test: true, regionId: 'it-p-im', items } });
+    await env.DB.prepare("UPDATE search_profiles SET type_codes = '[\"garage\"]'").run();
+    const feed = async () => ((await (await call('/api/properties/feed?test=1')).json()) as { items: Array<{ id: string }>; total: number });
+    const before = await feed();
+    expect(before.total).toBe(3);
+    const id = before.items[0]!.id;
+    expect((await call(`/api/properties/${id}/hide`, { method: 'POST', body: { reason: 'sold' } })).status).toBe(200);
+    expect((await feed()).items.map((x) => x.id)).not.toContain(id);
+    const hidden = (await (await call('/api/properties/hidden')).json()) as Array<{ id: string }>;
+    expect(hidden.map((h) => h.id)).toEqual([id]);
+    expect((await call('/api/properties/nope/hide', { method: 'POST', body: {} })).status).toBe(404);
+    await call(`/api/properties/${id}/hide`, { method: 'DELETE' });
+    expect((await feed()).total).toBe(3);
+  });
+
+  it('rescan makes sources of active searches due, queues the first ones, then cools down', async () => {
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO sources (id, name, kind, connector, base_url, country_code, region_id, access_status, is_active, rate_limit_ms, created_at) VALUES
+       ('a1', 'A1', 'agency', 'generic', 'https://a1.it', 'IT', 'it-p-im', 'approved_public', 1, 5000, ?1),
+       ('a2', 'A2', 'agency', 'generic', 'https://a2.it', 'IT', 'it-r-03', 'approved_public', 1, 5000, ?1),
+       ('a3', 'A3', 'agency', 'generic', 'https://a3.it', 'IT', 'it-p-im', 'not_connected', 0, 5000, ?1)`,
+    ).bind(now).run();
+    await env.DB.prepare("INSERT INTO source_crawl_state (source_id, last_scan_at) VALUES ('a1', ?1)").bind(now).run();
+    q.messages.length = 0;
+    const r = await call('/api/profiles/rescan', { method: 'POST' });
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { sources: number; message: string };
+    const scans = q.messages.filter((m) => (m as { type: string }).type === 'scan').map((m) => (m as { sourceId: string }).sourceId);
+    expect(scans).toContain('a1');
+    expect(scans).not.toContain('a3');
+    expect(scans).not.toContain('a2'); // other region
+    expect(await env.DB.prepare("SELECT last_scan_at FROM source_crawl_state WHERE source_id = 'a1'").first('last_scan_at')).toBeNull();
+    expect(j.sources).toBeGreaterThanOrEqual(1);
+    expect((await call('/api/profiles/rescan', { method: 'POST' })).status).toBe(429);
+  });
+});
+

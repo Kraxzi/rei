@@ -13,7 +13,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `HTTP ${res.status}`, data);
+  if (!res.ok) throw new ApiError(res.status, (data as { message?: string; error?: string } | null)?.message ?? (data as { error?: string } | null)?.error ?? `HTTP ${res.status}`, data);
   return data as T;
 }
 

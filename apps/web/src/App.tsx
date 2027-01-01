@@ -6,7 +6,7 @@ import { Login } from './pages/Login';
 import { More } from './pages/More';
 import { ProfileEdit, ProfilesList } from './pages/Profiles';
 import { Sources } from './pages/Sources';
-import { Favorites } from './pages/Feed';
+import { Favorites, Hidden } from './pages/Feed';
 import { Property } from './pages/Property';
 import { MapPage, Market, Portfolio, Share } from './pages/Extra';
 import { useRoute } from './ui';
@@ -59,6 +59,7 @@ export function App() {
   if (path === '/profiles') page = <ProfilesList />;
   else if (pm) page = <Property key={pm[1]} id={pm[1]!} user={me.user} />;
   else if (path === '/favorites') page = <Favorites />;
+  else if (path === '/hidden') page = <Hidden />;
   else if (path === '/map') page = <MapPage />;
   else if (path === '/share') page = <Share />;
   else if (path === '/portfolio') page = <Portfolio />;

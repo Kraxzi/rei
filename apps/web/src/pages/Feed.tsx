@@ -21,7 +21,7 @@ export function ScoreBadge({ score, confidence }: { score: number | null; confid
   );
 }
 
-export function PropertyCard({ c }: { c: Card }) {
+export function PropertyCard({ c, actions }: { c: Card; actions?: React.ReactNode }) {
   const facts = [c.areaM2 ? `${Math.round(c.areaM2)} м²` : null, c.rooms ? `${c.rooms} комн.` : null, c.city].filter(Boolean).join(', ');
   return (
     <li className="prop">
@@ -45,7 +45,73 @@ export function PropertyCard({ c }: { c: Card }) {
           )}
         </div>
       </a>
+      {actions}
     </li>
+  );
+}
+
+const HIDE_REASONS = [
+  { value: 'not_suitable', label: 'Не подходит' },
+  { value: 'sold', label: 'Продано / под задатком' },
+  { value: 'duplicate', label: 'Дубль' },
+  { value: 'bad_data', label: 'Ошибка в данных' },
+] as const;
+
+/** Card in the feed with "Убрать": pick a reason, the card folds into an undo line. */
+function FeedItem({ c, onChange }: { c: Card; onChange: (hidden: boolean) => void }) {
+  const [state, setState] = useState<'idle' | 'asking' | 'hidden'>('idle');
+  const [busy, setBusy] = useState(false);
+  async function hide(reason: string) {
+    setBusy(true);
+    try { await api(`/properties/${c.id}/hide`, { method: 'POST', body: { reason } }); setState('hidden'); onChange(true); } finally { setBusy(false); }
+  }
+  async function restore() {
+    setBusy(true);
+    try { await api(`/properties/${c.id}/hide`, { method: 'DELETE' }); setState('idle'); onChange(false); } finally { setBusy(false); }
+  }
+  if (state === 'hidden') {
+    return (
+      <li className="prop removed">
+        <span>{c.typeName}{c.price ? `, ${money(c.price)}` : ''} — убрано из находок</span>
+        <button className="linkbtn" disabled={busy} onClick={restore}>Вернуть</button>
+      </li>
+    );
+  }
+  return (
+    <PropertyCard
+      c={c}
+      actions={state === 'asking' ? (
+        <div className="prop-actions ask">
+          <span className="muted">Почему убрать?</span>
+          <div className="reasons">
+            {HIDE_REASONS.map((r) => <button key={r.value} className="chip" disabled={busy} onClick={() => hide(r.value)}>{r.label}</button>)}
+            <button className="linkbtn" onClick={() => setState('idle')}>Отмена</button>
+          </div>
+        </div>
+      ) : (
+        <div className="prop-actions">
+          <button className="linkbtn quiet" onClick={() => setState('asking')}>Убрать</button>
+        </div>
+      )}
+    />
+  );
+}
+
+function Rescan({ onDone }: { onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function run() {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await api<{ message: string }>('/profiles/rescan', { method: 'POST' });
+      setMsg(r.message); onDone();
+    } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <button className="btn quiet small" disabled={busy} onClick={run}>{busy ? 'Запускаю…' : 'Перезапустить поиск'}</button>
+      {msg && <p className="muted" role="status" style={{ margin: '8px 0 0' }}>{msg}</p>}
+    </>
   );
 }
 
@@ -59,14 +125,20 @@ export function Feed() {
   const [sort, setSort] = useState<'score' | 'new' | 'yield'>('score');
   const [data, setData] = useState<{ items: Card[]; total: number; profiles: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     setData(null);
     api<{ items: Card[]; total: number; profiles: number }>(`/properties/feed?sort=${sort}`).then(setData, (e: Error) => setError(e.message));
-  }, [sort]);
+    api<Card[]>('/properties/hidden').then((h) => setHiddenCount(h.length), () => {});
+  }, [sort, reload]);
 
   return (
     <section>
-      <h2>Находки по вашим поискам {data ? <span className="muted num">{data.total}</span> : null}</h2>
+      <div className="feed-head">
+        <h2>Находки по вашим поискам {data ? <span className="muted num">{data.total}</span> : null}</h2>
+        {data && data.profiles > 0 && <Rescan onDone={() => setTimeout(() => setReload((n) => n + 1), 1500)} />}
+      </div>
       {error && <p className="error">{error}</p>}
       {data && data.profiles === 0 && <p className="muted">Создайте поиск — сюда будут попадать подходящие объекты.</p>}
       {data && data.profiles > 0 && data.items.length === 0 && (
@@ -75,10 +147,34 @@ export function Feed() {
       {data && data.items.length > 0 && (
         <>
           <div style={{ marginBottom: 12 }}><Chips single options={[...SORTS]} selected={[sort]} onChange={(v) => setSort(v[0]!)} /></div>
-          <ul className="list props">{data.items.map((c) => <PropertyCard key={c.id} c={c} />)}</ul>
+          <ul className="list props">{data.items.map((c) => <FeedItem key={c.id} c={c} onChange={(h) => setHiddenCount((n) => n + (h ? 1 : -1))} />)}</ul>
         </>
       )}
+      {hiddenCount > 0 && <p><a className="link" href="#/hidden">Убранные объекты: {hiddenCount}</a></p>}
     </section>
+  );
+}
+
+/** Offers removed from the feed, with restore. */
+export function Hidden() {
+  const [items, setItems] = useState<Card[] | null>(null);
+  useEffect(() => { api<Card[]>('/properties/hidden').then(setItems, () => setItems([])); }, []);
+  async function restore(id: string) {
+    await api(`/properties/${id}/hide`, { method: 'DELETE' });
+    setItems((xs) => xs?.filter((x) => x.id !== id) ?? null);
+  }
+  return (
+    <main className="page">
+      <a className="link" href="#/">Назад</a>
+      <h1 className="page-title">Убранные объекты</h1>
+      <p className="page-lead">Их нет в находках и по ним не приходят уведомления. Верните, если убрали по ошибке.</p>
+      {items?.length === 0 && <p className="muted">Пусто.</p>}
+      <ul className="list props">
+        {items?.map((c) => (
+          <PropertyCard key={c.id} c={c} actions={<div className="prop-actions"><button className="linkbtn" onClick={() => restore(c.id)}>Вернуть в находки</button></div>} />
+        ))}
+      </ul>
+    </main>
   );
 }
 

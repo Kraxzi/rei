@@ -1,0 +1,52 @@
+import asyncio, json
+from playwright.async_api import async_playwright
+CODE = open('/home/claude/rei/apps/api/.dev.vars').read().split('BOOTSTRAP_CODE=')[1].split('\n')[0].strip().strip('"')
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+        ctx = await b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, locale='ru-RU')
+        page = await ctx.new_page()
+        errs=[]
+        page.on('console', lambda m: errs.append(('console', m.text)) if m.type == 'error' else None)
+        page.on('response', lambda r: errs.append(('RESP', r.status, r.url)) if r.status >= 400 else None)
+        cdp = await ctx.new_cdp_session(page)
+        await cdp.send('WebAuthn.enable')
+        await cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {'protocol': 'ctap2', 'transport': 'internal', 'hasResidentKey': True, 'hasUserVerification': True, 'isUserVerified': True}})
+        await page.goto('http://localhost:8787')
+        await page.wait_for_selector('text=Первый вход')
+        await page.fill('input[autocomplete=name]', 'Батя')
+        await page.fill('input[autocomplete=one-time-code]', CODE)
+        await page.click('text=Создать вход по отпечатку')
+        await page.wait_for_selector('text=Здравствуйте', timeout=15000)
+        async def post(path, body):
+            return await page.evaluate("""async ([p, b]) => { const r = await fetch('/api' + p, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b)}); return [r.status, await r.text()]; }""", [path, body])
+        print(await post('/profiles', {'name': 'Гаражи Империя', 'countries': ['IT'], 'regions': ['it-r-07', 'it-p-im'], 'typeCodes': ['garage'], 'dealType': 'sale'}))
+        items = [{'url': f'https://example.test/box-{i}', 'priceEuro': 20000 + i*2000, 'areaM2': 14 + i, 'typeCode': 'garage', 'city': 'Imperia', 'lat': 43.889, 'lng': 8.039} for i in range(1, 6)]
+        items += [{'url': f'https://example.test/box-affitto-{i}', 'priceEuro': 100 + i*10, 'areaM2': 15, 'typeCode': 'garage', 'city': 'Imperia', 'lat': 43.889, 'lng': 8.039, 'dealType': 'rent'} for i in range(1, 4)]
+        print(await post('/properties/import', {'test': True, 'regionId': 'it-p-im', 'items': items}))
+        # UI shows real data only; for this local check route the feed to the (clearly marked) test set
+        await page.route('**/api/properties/feed?*', lambda r: r.continue_(url=r.request.url + '&test=1'))
+        await page.reload()
+        await page.wait_for_timeout(4000); await page.screenshot(path='/tmp/49-home.png', full_page=True); await page.wait_for_selector('text=Перезапустить поиск', timeout=15000)
+        await page.locator('.feed-head').scroll_into_view_if_needed()
+        await page.screenshot(path='/tmp/50-feed.png')
+        await page.locator('.prop-actions button:has-text("Убрать")').first.click()
+        await page.screenshot(path='/tmp/51-ask.png')
+        await page.click('button.chip:has-text("Продано")')
+        await page.wait_for_selector('text=убрано из находок')
+        await page.click('text=Перезапустить поиск')
+        await page.wait_for_selector('[role=status]')
+        await page.screenshot(path='/tmp/52-hidden.png')
+        print('status:', await page.inner_text('[role=status]'))
+        await page.click('text=Перезапустить поиск')
+        await page.wait_for_timeout(800)
+        print('status2:', await page.inner_text('[role=status]'))
+        await page.goto('http://localhost:8787/#/hidden')
+        await page.wait_for_selector('text=Вернуть в находки')
+        await page.screenshot(path='/tmp/53-hidden-page.png')
+        await page.click('text=Вернуть в находки')
+        await page.wait_for_timeout(500)
+        print('hidden left:', await page.locator('.prop').count())
+        print('ERRS', errs)
+        await b.close()
+asyncio.run(main())
